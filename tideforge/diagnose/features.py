@@ -163,3 +163,170 @@ def comparable_frame(xs, keys: list[dict] | None = None) -> "pd.DataFrame":
     """Features of raw windows with the detected season (D5 / D6), optional key columns per window."""
     keys = keys or [{} for _ in xs]
     return frame([dict(k, ctx=x, S=detected_season(x)) for x, k in zip(xs, keys)])
+
+
+# ---------------------------------------------------------------------------------------------------- failure features
+# Gap loop (owner 2026-12-11): what ft3_main's failures turned on (_local/plots/FORECAST_FAILURE_PATTERNS.md). Separate
+# from window_features: NaN positions are KEPT (phase-aligned features must not shift), and the features above are unchanged.
+FAILURE = ["hold_share", "longest_hold_frac", "n_steps", "nan_share", "nan_runs", "nan_at_end", "zero_runs_end",
+           "end_anomaly", "daytype_contrast", "onoff_duty", "onoff_switches", "snr", "repeat_strength"]
+NAN_FEATURES = ["nan_share", "nan_runs", "nan_at_end"]
+GAP_FEATURES = SYNTH_COMPARABLE + FAILURE
+STEP_HOLD = 8
+DAY_STEPS = (24, 48, 96, 144, 288)
+
+
+def _runs(mask: np.ndarray) -> np.ndarray:
+    """Lengths of the runs of True."""
+    d = np.diff(np.concatenate([[0], mask.astype(np.int8), [0]]))
+    return np.flatnonzero(d == -1) - np.flatnonzero(d == 1)
+
+
+def _fill(x: np.ndarray, S: int) -> np.ndarray:
+    """Gaps filled for the decomposition only: the phase mean (season S), else the mean; positions are unchanged."""
+    ok = np.isfinite(x)
+    y = x.copy()
+    if ok.all():
+        return y
+    mean = float(x[ok].mean())
+    if S >= 2:
+        ph = np.arange(len(x)) % S
+        n = np.bincount(ph[ok], minlength=S)
+        m = np.where(n > 0, np.bincount(ph[ok], weights=x[ok], minlength=S) / np.maximum(n, 1), mean)
+        y[~ok] = m[ph[~ok]]
+    else:
+        y[~ok] = mean
+    return y
+
+
+def day_length(S: int) -> int:
+    """Steps per day implied by the (detected) season: a daily period, a weekly one (S / 7), or 1 for daily data (S = 7)."""
+    if S in DAY_STEPS:
+        return S
+    if S % 7 == 0 and S // 7 in DAY_STEPS:
+        return S // 7
+    return 1 if S == 7 else 0
+
+
+def daytype_contrast(y: np.ndarray, S: int) -> float:
+    """Largest difference between two ADJACENT days of a seven-day cycle and the other five, relative to the range, without
+    timestamps (it cannot say which days are the weekend, only that two adjacent ones differ). NaN under two weeks."""
+    P = day_length(int(S))
+    if not P or len(y) < 14 * P:
+        return np.nan
+    days = len(y) // P
+    m = y[-days * P:].reshape(days, P)
+    ok = np.isfinite(m)
+    prof = np.zeros((7, P))
+    for k in range(7):
+        n = ok[k::7].sum(0)
+        if (n == 0).any():
+            return np.nan
+        prof[k] = np.where(ok[k::7], m[k::7], 0).sum(0) / n
+    if P > 1:
+        full = prof.mean(0)
+        rng = float(full.max() - full.min())
+    else:
+        v = y[np.isfinite(y)]
+        rng = float(np.quantile(v, 0.95) - np.quantile(v, 0.05))
+    if rng <= EPS:
+        return 0.0
+    best = 0.0
+    for k in range(7):
+        pair = [k, (k + 1) % 7]
+        rest = [j for j in range(7) if j not in pair]
+        best = max(best, float(np.mean(np.abs(prof[pair].mean(0) - prof[rest].mean(0)))) / rng)
+    return best
+
+
+def failure_features(ctx, S: int = 1) -> dict:
+    x = np.asarray(ctx, np.float64)
+    L, S = len(x), int(S)
+    f = {k: np.nan for k in FAILURE}
+    ok = np.isfinite(x)
+    gaps = _runs(~ok)
+    season = S if S >= 2 else 1
+    f.update(nan_share=float((~ok).mean()) if L else np.nan, nan_runs=float(len(gaps)),
+             nan_at_end=float((~ok[-season:]).any()) if L else np.nan,
+             zero_runs_end=0.0)
+    if L:
+        tail = (~ok) | (x == 0)
+        f["zero_runs_end"] = float(L - 1 - np.flatnonzero(~tail)[-1]) if (~tail).any() else float(L)
+    v = x[ok]
+    if len(v) < 8:
+        return f
+    d = np.diff(x)
+    dv = d[np.isfinite(d)]
+    same = d == 0
+    f["hold_share"] = float(same[np.isfinite(d)].mean()) if len(dv) else np.nan
+    holds = _runs(same)
+    f["longest_hold_frac"] = float((holds.max() + 1) / L) if len(holds) else 0.0
+    if len(dv):
+        mad = 1.4826 * np.median(np.abs(dv - np.median(dv)))
+        jump = np.abs(np.nan_to_num(d)) > 3 * mad if mad > 0 else np.nan_to_num(d) != 0
+        held = np.zeros(len(d), bool)
+        if len(d) > STEP_HOLD:
+            w = np.lib.stride_tricks.sliding_window_view(same, STEP_HOLD)
+            held[:len(d) - STEP_HOLD] = w[1:].all(1)             # the STEP_HOLD differences after the jump are zero
+        f["n_steps"] = float((jump & held).sum())
+    lo, hi = np.quantile(v, [0.05, 0.95])
+    if hi > lo:
+        above = v > 0.5 * (lo + hi)
+        f["onoff_duty"] = float(above.mean())
+        if S >= 2:
+            f["onoff_switches"] = float((above[1:] != above[:-1]).sum() / (len(v) / S))
+    y = _fill(x, S)
+    T, Sx, R = decompose(y, S)
+    vr = np.var(R)
+    vs = np.var(T + Sx)
+    f["snr"] = float(np.clip(math.log10((vs + EPS * y.var() + 1e-300) / (vr + EPS * y.var() + 1e-300)), -3, 6))
+    f["daytype_contrast"] = daytype_contrast(x, S)
+    if S >= 2 and L >= 2 * S:
+        a, b = y[-S:], y[-2 * S:-S]
+        if a.std() > 0 and b.std() > 0:
+            f["repeat_strength"] = float(np.corrcoef(a, b)[0, 1])
+    f["end_anomaly"] = _end_anomaly(x, S)
+    return f
+
+
+def _end_anomaly(x: np.ndarray, S: int) -> float:
+    """Robust z of the last season against the median of the earlier seasons, phase-aligned (S >= 2 and 3 seasons), else of
+    the last max(8, L / 20) points against the rest. Clipped at 50."""
+    L = len(x)
+    if S >= 2 and L >= 3 * S:
+        n = L // S - 1                                            # earlier whole seasons, aligned to the end
+        prev = x[L - (n + 1) * S:L - S].reshape(n, S)
+        cnt = np.isfinite(prev).sum(0)
+        s = np.sort(np.where(np.isfinite(prev), prev, np.inf), 0)
+        c = np.arange(S)
+        prof = np.where(cnt > 0, 0.5 * (s[np.maximum(cnt - 1, 0) // 2, c] + s[cnt // 2 % n, c]), np.nan)
+        base, last = (prev - prof).ravel(), x[-S:] - prof
+    else:
+        w = max(8, L // 20)
+        head = x[:-w]
+        head = head[np.isfinite(head)]
+        if len(head) < 8:
+            return np.nan
+        med = np.median(head)
+        base, last = head - med, x[-w:] - med
+    base, last = base[np.isfinite(base)], last[np.isfinite(last)]
+    if len(base) < 4 or not len(last):
+        return np.nan
+    scale = 1.4826 * np.median(np.abs(base - np.median(base)))
+    if not scale > 0:
+        scale = base.std()
+    z = float(np.median(np.abs(last)))
+    if not scale > 0:
+        return 0.0 if z == 0 else 50.0
+    return float(min(z / scale, 50.0))
+
+
+def gap_features(ctx) -> dict:
+    """One window for the gap loop: window_features + failure_features, both with the season detected from the series
+    (as D5 / D6: synthetic rows have no frequency). NaN positions kept for the failure features."""
+    x = np.asarray(ctx, np.float64)
+    v = x[np.isfinite(x)]
+    S = detected_season(v) if len(v) >= 16 else 1
+    w = window_features(v, S)
+    del w["freq"], w["has_cov"]                 # not defined for synthetic rows; would clash with the unit tables' columns
+    return {**w, **failure_features(x, S), "S_detected": S}

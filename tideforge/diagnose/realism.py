@@ -61,7 +61,8 @@ def groups_of(real_datasets, families, k: int = 5) -> np.ndarray:
     """Real windows grouped by dataset (no dataset in train and test); synthetic rows are independent draws, so they are split
     at random within each family (every family is in every training fold, which by_family needs)."""
     fam = np.asarray(families, str)
-    return np.r_["real:" + np.asarray(real_datasets, str), np.char.add(np.char.add("syn:", fam), ":" + (np.arange(len(fam)) % k).astype(str))]
+    syn = np.char.add(np.char.add(np.char.add("syn:", fam), ":"), (np.arange(len(fam)) % k).astype(str))
+    return np.concatenate([np.char.add("real:", np.asarray(real_datasets, str)), syn])       # np.char: numpy 1.x too
 
 
 def folds(groups, k: int = 5, seed: int = 0) -> np.ndarray:

@@ -112,6 +112,9 @@ fev 42.09, TIME MASE 0.687 / CRPS 0.575 (tolerance 0.2 fev, 0.002 TIME), as in s
 | D6 | Realism classifier: small model telling real from synthetic windows; inspect what it uses. | what the generator gets wrong |
 
 D1-D6 can reorder Phase 2. Record any reordering in this file with the date and the reason.
+- 2026-12-11 (owner): gap loop: tfbench v1.1.0 tuning replaces dev-v1 for diagnosis and for judging these ablations
+  (tideforge/diagnose/gaps.py). No generator parameter is fitted on a tfbench series; calibration data come from outside
+  every benchmark.
 - 2026-10-29 (owner, rule correction): D2-D6 run on the dev TUNING set and fev, never on TIME (D2 above said "on TIME"):
   designing generators around TIME's worst windows would be selecting on TIME. TIME stays the final check.
 - 2026-10-29: D2-D6 tools in tideforge/diagnose/ (features shared with gen_audit; fixable, repair, rules, coverage, realism).

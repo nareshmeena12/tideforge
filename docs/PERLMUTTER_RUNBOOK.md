@@ -438,6 +438,29 @@ T4 has no bf16, so ft3_core runs fp16 there, as the old scorer did.
 
 ---
 
+## J. Gap loop on tfbench, M1 (`tideforge.diagnose`)
+
+**J1. Score the B0 5M seeds on tfbench** (1 GPU each; full tier, tuning, groups off; 02:00:00 asked, an estimate). They are
+the noise floor for the campaign's win rule; run them while M2 is built.
+```
+python -m tideforge.diagnose.gap_slurm b0-find        # r11's checkpoint and the finished B0 runs
+python -m tideforge.diagnose.gap_slurm b0 --models b0_s0=<final.pt>,b0_s1=<final.pt>,b0_s2=<final.pt>
+cd $TF_ROOT/logs && for s in 0 1 2; do sbatch $TF_ROOT/jobs/score_b0_s${s}_full.sbatch; done
+```
+- The three seeds must share one recipe. E0.7 runs use dropout 0.1 (the screen recipe); R1.1 is dropout 0. Do not mix them
+  in one seed spread: if r11 is R1.1, score it as well, under its own name.
+
+**J2. Gap list** (CPU node, 04:00:00 asked; needs the finished full-tier runs ft3_main and timestral_28m)
+```
+python -m tideforge.diagnose.gap_slurm gaps
+cd $TF_ROOT/logs && sbatch $TF_ROOT/jobs/gap_loop.sbatch
+```
+Exports per-series errors from the saved predictions (stops if a folder does not reproduce its tasks.csv), then features,
+clusters, the gap list and the plots into `$TF_ROOT/results/gap_loop/`.
+- **Paste back:** `summary.md`; look through `plots/`.
+
+---
+
 ## Dependencies at a glance
 
 ```

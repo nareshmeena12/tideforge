@@ -22,17 +22,21 @@ def _buckets(lengths, n, rng):
     return pick, b
 
 
-def windows(gc, lengths, n: int, seed: int = 0) -> list[np.ndarray]:
+def windows(gc, lengths, n: int, seed: int = 0, batch: int | None = None) -> list[np.ndarray]:
+    """batch: at most this many rows per generate_batch call (memory; it changes the random stream). None = one per bucket."""
     rng = np.random.default_rng(seed)
     prof = G.configure(gc, seed=seed)
     torch.manual_seed(seed)
     pick, b = _buckets(lengths, n, rng)
     out = [None] * n
     for Lb in np.unique(b):
-        idx = np.flatnonzero(b == Lb)
-        x = G.generate_batch(len(idx), int(Lb), "cpu", profile=prof).double().numpy()
-        for k, i in enumerate(idx):
-            out[i] = x[k, Lb - pick[i]:]
+        all_idx = np.flatnonzero(b == Lb)
+        step = batch or len(all_idx)
+        for c0 in range(0, len(all_idx), step):
+            idx = all_idx[c0:c0 + step]
+            x = G.generate_batch(len(idx), int(Lb), "cpu", profile=prof).double().numpy()
+            for k, i in enumerate(idx):
+                out[i] = x[k, Lb - pick[i]:].copy()
     return out
 
 
