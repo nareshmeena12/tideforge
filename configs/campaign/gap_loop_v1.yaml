@@ -1,9 +1,9 @@
 # Gap loop campaign 1 (owner 2026-12-11). Written, not launched: the owner starts it after reading density.md and the B0
 # noise floor. The floor is the three finished E0.7 seeds (python -m tideforge.diagnose.gap_slurm b0-find), not r11, so E0.7 is
 # not listed here (the runner would retrain it if results.csv lacked the row).
+# GL.2 (low_noise) and GL.3 (both) were dropped before any run (owner 2026-12-11): the switch barely changes the rows' noise
+# (diagnose/gl_noise), because most families build their noise in.
 name: gap_loop_v1
 seeds: [0]
 runs:
   - GL.1
-  - GL.2
-  - GL.3

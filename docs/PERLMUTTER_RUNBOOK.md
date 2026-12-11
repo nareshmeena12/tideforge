@@ -493,8 +493,8 @@ cd $TF_ROOT/logs && sbatch $TF_ROOT/jobs/gap_gl_check.sbatch && sbatch $TF_ROOT/
 ```
 - **Paste back:** `$TF_ROOT/results/gap_loop/gap_realism.md`, `calibration/calibration.md`.
 
-**J7. Campaign gap_loop_v1** (GL.1 box_stair, GL.2 low_noise, GL.3 both; 1 seed). Only after the owner has read density.md and
-scored the three E0.7 seeds (J1; checkpoints from `gap_slurm b0-find`). Part A logs: experiments/GL.1-3.md.
+**J7. Campaign gap_loop_v1** (GL.1 box_stair only; 1 seed). Only after the owner has read density.md and
+scored the three E0.7 seeds (J1; checkpoints from `gap_slurm b0-find`). Part A log: experiments/GL.1.md.
 ```
 python -m tideforge.campaign.runner plan gap_loop_v1 --results $TF_ROOT/results/results.csv
 python -m tideforge.campaign.runner run gap_loop_v1        # in a salloc, in tmux
@@ -502,9 +502,9 @@ python -m tideforge.campaign.runner run gap_loop_v1        # in a salloc, in tmu
 After the runs: score each arm as J1 does, then
 ```
 python -m tideforge.diagnose.readout --gap-dir $TF_ROOT/results/gap_loop --ref <timestral_28m run>/groups_off \
-    --b0 <seed0>/groups_off <seed1>/groups_off <seed2>/groups_off --arm GL.1=<...> --arm GL.2=<...> --arm GL.3=<...> \
+    --b0 <seed0>/groups_off <seed1>/groups_off <seed2>/groups_off --arm GL.1=<...> \
     --out $TF_ROOT/results/gap_loop/readout_v1
-python -m tideforge.diagnose.gap_slurm probe-flat --models GL.1=<final.pt>,GL.2=<final.pt>,GL.3=<final.pt>,b0=<final.pt>
+python -m tideforge.diagnose.gap_slurm probe-flat --models GL.1=<final.pt>,b0=<final.pt>
 ```
 
 ---

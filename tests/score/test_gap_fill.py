@@ -41,6 +41,34 @@ def test_fill_level_fallback_and_fill_last():
     assert np.isnan(GF.fill(y, S, "mask")[3])
 
 
+@pytest.mark.parametrize("end_hour, level", [(3, 605.0), (0, 605.0), (8, 705.0)])
+def test_fill_level_gap_touching_the_last_context_point(end_hour, level):
+    """Closed hours 0-5, +100 a day; the context ends on day 7 at end_hour. Inside the closure that day has no observed point,
+    so the newest level known is day 6's (605); with open hours seen, day 7's (705). Never the first day's 5."""
+    y, full = nightly()
+    L = 7 * S + end_hour + 1
+    buf = np.r_[y[:L], np.full(3 * S, 1e12)]                    # what follows the context must not matter
+    out = GF.fill_level_info(buf[:L], S)
+    assert np.array_equal(out["filled"], GF.fill_level(y[:L].copy(), S)[0]) and out["filled"].max() < 1e6
+    tail = np.arange(7 * S, min(L, 7 * S + 6))
+    np.testing.assert_allclose(out["filled"][tail], level, atol=1e-3)
+    assert out["cut_end"][L - 1] == (end_hour < 6)
+    np.testing.assert_allclose(out["filled"][: 7 * S], full[: 7 * S], atol=1e-3)
+
+
+def test_fill_level_long_outage():
+    """Three missing days at the context's end. The first half day still overlaps observed data in its centred window, so
+    gets the change across one season seen just before the gap (+100 here); later points know nothing newer than the donor."""
+    t = np.arange(S * 8)
+    y = 100.0 * (t // S) + t % S
+    y[-3 * S:] = np.nan
+    out = GF.fill_level_info(y, S)
+    first = np.arange(5 * S, 5 * S + 6)
+    np.testing.assert_allclose(out["filled"][first], 500.0 + t[first] % S)
+    np.testing.assert_allclose(out["filled"][-2 * S:], np.tile(y[4 * S:5 * S], 2))
+    assert np.all(out["how"][-2 * S:] == GF.NO_CHANGE) and out["filled"].max() < 600
+
+
 def test_no_gaps_is_identical_in_every_variant():
     y = np.r_[np.nan, np.nan, np.random.default_rng(0).normal(size=200)]
     ref = GF.fill(y, S, "fill_season")

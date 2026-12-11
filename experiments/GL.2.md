@@ -1,6 +1,6 @@
 # GL.2: low-noise rows (low_noise)
 
-Status: planned
+Status: abandoned (not run: dropped from gap_loop_v1, owner 2026-12-11; low_noise barely changes the rows, see gl_noise)
 Owner: Naresh
 Dates: planned 2026-12-11 / started - / finished -
 

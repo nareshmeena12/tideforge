@@ -13,6 +13,9 @@ context. For each series of the cluster (its units' full past, last 8192 points,
   stale_age      share of filled points whose source is 2 or more seasons old ("stale donor")
   level_fallback share of missing points --gap-fill fill_level fills with the last value (no donor season)
   level_stale    share of missing points whose fill_level donor is 2 or more seasons back
+  level_cut_end  share of missing points with a donor whose centred season would run past the context's end
+  level_slid / level_last_season / level_no_change
+                 how those got their level change: window slid inside the context / last observed season / none (shift 0)
   periodic       share of missing points whose phase is missing in more than 80% of the seasons
 Writes fill_check.csv, fill_check.md and fill_check.png (the last 7 seasons of 4 series, raw and filled) into --gap-dir.
 """
@@ -57,11 +60,18 @@ def series_stats(x, S: int) -> dict:
     r = dict(L=len(x), S=S, nan_share=float(miss.mean()) if len(x) else 0.0)
     if not n:
         return {**r, **{k: 0.0 for k in ("from_observed", "chained", "last_value", "age_median", "age_max", "stale_age",
-                                           "periodic", "level_fallback", "level_stale")}}
+                                           "periodic", "level_fallback", "level_stale",
+                                           "level_cut_end", "level_slid", "level_last_season", "level_no_change")}}
     age = (np.arange(len(x)) - origin)[miss] / max(S, 1)
     lag = GF.donor_lags(ok, S)[miss]
     if S <= 1:
         lag = np.full(n, GF.FALLBACK)
+    info = GF.fill_level_info(x, S)
+    how, cut = info["how"][miss], info["cut_end"][miss]
+    donor = how > 0
+    share = lambda m: float(m[donor].mean()) if donor.any() else 0.0          # noqa: E731  (of the points with a donor)
+    level = dict(level_cut_end=share(cut), level_slid=share(how == GF.SLID), level_last_season=share(how == GF.LAST_SEASON),
+                 level_no_change=share(how == GF.NO_CHANGE))
     per = 0.0
     if S > 1 and len(x) >= 2 * S:
         ph = np.arange(len(x)) % S
@@ -70,7 +80,7 @@ def series_stats(x, S: int) -> dict:
     return {**r, "from_observed": float((kind[miss] == 1).mean()), "chained": float((kind[miss] == 2).mean()),
             "last_value": float((kind[miss] == 3).mean()), "age_median": float(np.median(age)), "age_max": float(age.max()),
             "stale_age": float((age >= 2).mean()), "periodic": per,
-            "level_fallback": float((lag == GF.FALLBACK).mean()), "level_stale": float((lag >= 2).mean())}
+            "level_fallback": float((lag == GF.FALLBACK).mean()), "level_stale": float((lag >= 2).mean()), **level}
 
 
 def stale_summary(df: pd.DataFrame) -> list[str]:
@@ -86,7 +96,11 @@ def stale_summary(df: pd.DataFrame) -> list[str]:
             f"more seasons old{far}.",
             f"- fill_level: no donor season (last-value fallback) in {len(fb)} series ({len(fb) / len(g):.0%}), "
             f"{g['level_fallback'].mean():.0%} of their missing points on average over series with gaps; donor 2 or more "
-            f"seasons back in {len(ls)} series ({len(ls) / len(g):.0%})."]
+            f"seasons back in {len(ls)} series ({len(ls) / len(g):.0%}).",
+            f"- fill_level, centred season cut off by the context's end: {int((g['level_cut_end'] > 0).sum())} series "
+            f"({(g['level_cut_end'] > 0).mean():.0%}). Means over series with gaps, of the points that have a donor: cut at the "
+            f"end {g['level_cut_end'].mean():.1%}; window slid {g['level_slid'].mean():.1%}; last observed season used "
+            f"{g['level_last_season'].mean():.1%}; no level change known (plain donor) {g['level_no_change'].mean():.1%}."]
 
 
 def main(argv=None) -> int:
@@ -122,7 +136,7 @@ def main(argv=None) -> int:
     df.to_csv(out / "fill_check.csv", index=False)
     gappy = df[df["nan_share"] > 0]
     cols = ["nan_share", "from_observed", "chained", "last_value", "age_median", "age_max", "stale_age", "periodic",
-            "level_fallback", "level_stale"]
+            "level_fallback", "level_stale", "level_cut_end", "level_last_season", "level_no_change"]
     per_task = gappy.groupby(["task", "S"])[cols].mean().reset_index()
     head = [f"# fill_season on cluster {a.cluster}", "",
             f"{len(df)} units, {len(gappy)} with gaps.", "", *stale_summary(df), "",

@@ -83,7 +83,7 @@ def build_v1(date: str | None = None) -> pd.DataFrame:
 
 
 def load() -> pd.DataFrame:
-    return pd.read_csv(SPLIT_V1, dtype={"position": int}).fillna("")
+    return pd.read_csv(SPLIT_V1, dtype={"position": "int64"}).fillna("")       # int is int32 on Windows with numpy < 2
 
 
 def extend(existing: pd.DataFrame, ids: list[str], date: str | None = None) -> pd.DataFrame:

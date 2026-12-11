@@ -89,7 +89,10 @@ class Ft3(Predictor):
     @property
     def fp_tag(self) -> str:                      # part of the prediction-cache fingerprint (predict.fingerprint)
         tag = "rescale" if self.rescale else "raw"
-        return tag if self.gap_fill == "fill_season" else f"{tag}+gap={self.gap_fill}"   # default: shards stay valid
+        if self.gap_fill == "fill_season":
+            return tag                                                  # the default: shards stay valid
+        version = GF.LEVEL_VERSION if self.gap_fill == "fill_level" else ""
+        return f"{tag}+gap={self.gap_fill}{version}"
 
     def groups_ok(self, horizon: int) -> bool:
         return self.groups and -(-horizon // self.pl) <= int(getattr(self.model, "max_pass_patches", 32))

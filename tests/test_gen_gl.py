@@ -118,4 +118,4 @@ def test_points_per_run_are_identical():
 
 def test_campaign_expands():
     runs = runner.expand(runner.load_campaign("gap_loop_v1"))
-    assert [r.exp for r in runs] == ["GL.1", "GL.2", "GL.3"] and len({r.key for r in runs}) == 3
+    assert [r.exp for r in runs] == ["GL.1"]
