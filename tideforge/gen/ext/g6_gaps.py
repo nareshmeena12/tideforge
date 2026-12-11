@@ -9,7 +9,10 @@ the lane stays observed. T3's batcher turns every NaN into value 0 / mask 0 and 
   gaps_block      (G6.2)  missing share f ~ U(f_lo, f_hi) in 1..max_blocks blocks: the allowed region is cut into equal
                           segments, one block of length f x segment at a random offset in each (no overlap, so the share is f)
   gaps_periodic   (G6.3)  period P from `periods`, off-duty d ~ U(d_lo, d_hi): missing where (t + phase) mod P < d x P
-                          (nights, weekends, market closures)
+                          (nights, weekends, market closures); extra_periods (opt-in, default none) adds periods, e.g. 96 / 144 /
+                          288 = a day at 15 / 10 / 5 minutes
+  gaps_closure    (G6.5)  group-synchronous closure: with probability `groups` a group is hit, and ALL its lanes (targets and
+                          covariates) are missing in the same positions: one period, off-duty share and phase per group
   no_ffill        (G6.4)  profile miss_p -> 0: v0's corruption layer no longer forward-fills missing runs (its draws are
                           still made, so the global stream is unchanged)
 """
@@ -92,7 +95,27 @@ def _install_block(p, inst):
 def _install_periodic(p, inst):
     def hook(x, role, lgid, ctx):
         g = ctx.rng()
-        return _apply(x, role, periodic(x.shape, p["periods"], p["d_lo"], p["d_hi"], g, x.device), p, g), role, lgid
+        periods = tuple(p["periods"]) + tuple(p.get("extra_periods", ()))
+        return _apply(x, role, periodic(x.shape, periods, p["d_lo"], p["d_hi"], g, x.device), p, g), role, lgid
+    inst.add_hook("final_blocks", hook, "gaps")
+
+
+def closure(x, lgid, p, g) -> torch.Tensor:
+    """(N, V, L) missing mask equal for all lanes of a group (lgid): every draw is per (block, group id), then spread."""
+    N, V, L = x.shape
+    dev = x.device
+    P = torch.as_tensor(p["periods"], device=dev, dtype=torch.float32)[randint(g, 0, len(p["periods"]) - 1, (N, V), dev)]
+    d = u(g, (N, V), p["d_lo"], p["d_hi"], dev)
+    phase = torch.floor(torch.rand((N, V), generator=g, device=dev) * P)
+    hit = bern(g, (N, V), p["groups"], dev)
+    P, d, phase, hit = (a.gather(1, lgid).unsqueeze(-1) for a in (P, d, phase, hit))
+    t = torch.arange(L, device=dev, dtype=torch.float32).view(1, 1, L)
+    return (torch.remainder(t + phase, P) < d * P) & hit & allowed(L, int(p["tail"]), dev).view(1, 1, L)
+
+
+def _install_closure(p, inst):
+    def hook(x, role, lgid, ctx):
+        return x.masked_fill(closure(x, lgid, p, ctx.rng()), float("nan")), role, lgid
     inst.add_hook("final_blocks", hook, "gaps")
 
 
@@ -103,5 +126,7 @@ def _install_no_ffill(p, inst):
 register(Switch("gaps_scattered", "G6.1", "scattered NaN at H8", _install_scattered, dict(LANES, p=0.05)))
 register(Switch("gaps_block", "G6.2", "block NaN at H8", _install_block, dict(LANES, f_lo=0.05, f_hi=0.5, max_blocks=4)))
 register(Switch("gaps_periodic", "G6.3", "periodic NaN at H8", _install_periodic,
-                dict(LANES, periods=(12, 24, 168), d_lo=0.15, d_hi=0.4)))
+                dict(LANES, periods=(12, 24, 168), d_lo=0.15, d_hi=0.4, extra_periods=()), opt_in=("extra_periods",)))
+register(Switch("gaps_closure", "G6.5", "group-synchronous periodic closure (NaN at H8)", _install_closure,
+                dict(groups=0.3, periods=(24, 96, 144, 288), d_lo=0.15, d_hi=0.4, tail=128)))
 register(Switch("no_ffill", "G6.4", "no forward-filled missing runs (miss_p 0)", _install_no_ffill, {}))

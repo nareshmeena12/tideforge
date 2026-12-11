@@ -12,7 +12,8 @@ post-processing switch leaves every global draw of v0 unchanged: the on output i
   * a new group kind (add_group_kind) changes the kind draw (one more category), so every block's kind can change.
   * value-dependent draws: on CPU torch.poisson consumes a value-dependent number of draws, so a hook or override that changes
     values BEFORE _L_noise / _L_support (H2, H3, overrides of seasonality ... breaks) can shift later global draws on CPU.
-    H4, H7, H8 and overrides of noise and later layers are exact on every device.
+    H4, H7, H8 and overrides of layers after _L_support are exact on every device (an override of noise changes values
+    before _L_support too, so on CPU it can shift later draws: seen 2026-12-11 with low_noise).
     Measured on CPU 2026-10-27 (STRESS config + breaks, 512 x 1024, test_post p = 0.5): H3 (after_structure) left the global
     RNG state equal to v0's; H2 (after_families) did not (the noise layer's poisson draws changed).
     Measured on CUDA 2026-10-27 (Perlmutter A100, torch 2.13.0+cu130, torch's default mode):
@@ -43,6 +44,9 @@ class Switch:
     doc: str
     install: Callable[[dict, "Installer"], None]
     params: Mapping[str, object] = field(default_factory=dict)      # defaults; a config may override any of them
+    # parameters left out of the normalized form while at their default: a parameter added to an existing switch must not
+    # change the config hash (and so the run id) of the experiments that do not use it
+    opt_in: tuple = ()
 
 
 REGISTRY: dict[str, Switch] = {}
@@ -53,7 +57,7 @@ def register(sw: Switch) -> Switch:
         raise ValueError(f"switch name {sw.name!r} must match {NAME.pattern}")
     if sw.name in REGISTRY:
         raise KeyError(f"switch {sw.name!r} is already registered")
-    REGISTRY[sw.name] = Switch(sw.name, sw.experiment, sw.doc, sw.install, MappingProxyType(dict(sw.params)))
+    REGISTRY[sw.name] = Switch(sw.name, sw.experiment, sw.doc, sw.install, MappingProxyType(dict(sw.params)), sw.opt_in)
     return REGISTRY[sw.name]
 
 
@@ -84,7 +88,8 @@ def normalize(switches) -> tuple[tuple[str, tuple], ...]:
         bad = sorted(set(given) - set(sw.params))
         if bad:
             raise KeyError(f"switch {name!r} has no parameter(s) {bad}; parameters: {sorted(sw.params)}")
-        out[name] = tuple(sorted((k, _freeze(given.get(k, d))) for k, d in sw.params.items()))
+        out[name] = tuple(sorted((k, _freeze(given.get(k, d))) for k, d in sw.params.items()
+                                 if k not in sw.opt_in or _freeze(given.get(k, d)) != _freeze(d)))
     return tuple(sorted(out.items()))
 
 

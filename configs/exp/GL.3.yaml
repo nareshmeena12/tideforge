@@ -1,0 +1,8 @@
+id: GL.3
+base: b0
+switches:
+  box_stair: {share: 0.04}
+  low_noise: {share: 0.25}
+seeds: [0]
+notes: >-
+  gap loop (owner 2026-12-11): GL.1 and GL.2 together (a combination arm, read next to the two single arms)

@@ -1,0 +1,7 @@
+id: GL.2
+base: b0
+switches:
+  low_noise: {share: 0.25}
+seeds: [0]
+notes: >-
+  gap loop (owner 2026-12-11): 25% of the rows with no or 0.1x observation noise

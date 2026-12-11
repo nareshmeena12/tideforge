@@ -485,6 +485,28 @@ cd $TF_ROOT/logs && sbatch $TF_ROOT/jobs/score_gapfill.sbatch
 ft3_main, full tuning, groups ON and OFF, `--gap-fill` fill_season (default; reuses finished shards), fill_level, mask.
 - **Paste back:** `$TF_ROOT/results/tfbench/gap_fill_ft3_main_on.md` and `_off.md`.
 
+**J6. New families: checks before training** (CPU node, after J2; none of this trains)
+```
+python -m tideforge.diagnose.gap_slurm gl-check
+python -m tideforge.diagnose.gap_slurm calibrate --dev $TF_DATA/dev/<version>      # needs $TF_DATA/audit/bench (devdata.audit fingerprint)
+cd $TF_ROOT/logs && sbatch $TF_ROOT/jobs/gap_gl_check.sbatch && sbatch $TF_ROOT/jobs/gap_calibrate.sbatch
+```
+- **Paste back:** `$TF_ROOT/results/gap_loop/gap_realism.md`, `calibration/calibration.md`.
+
+**J7. Campaign gap_loop_v1** (GL.1 box_stair, GL.2 low_noise, GL.3 both; 1 seed). Only after the owner has read density.md and
+scored the three E0.7 seeds (J1; checkpoints from `gap_slurm b0-find`). Part A logs: experiments/GL.1-3.md.
+```
+python -m tideforge.campaign.runner plan gap_loop_v1 --results $TF_ROOT/results/results.csv
+python -m tideforge.campaign.runner run gap_loop_v1        # in a salloc, in tmux
+```
+After the runs: score each arm as J1 does, then
+```
+python -m tideforge.diagnose.readout --gap-dir $TF_ROOT/results/gap_loop --ref <timestral_28m run>/groups_off \
+    --b0 <seed0>/groups_off <seed1>/groups_off <seed2>/groups_off --arm GL.1=<...> --arm GL.2=<...> --arm GL.3=<...> \
+    --out $TF_ROOT/results/gap_loop/readout_v1
+python -m tideforge.diagnose.gap_slurm probe-flat --models GL.1=<final.pt>,GL.2=<final.pt>,GL.3=<final.pt>,b0=<final.pt>
+```
+
 ---
 
 ## Dependencies at a glance

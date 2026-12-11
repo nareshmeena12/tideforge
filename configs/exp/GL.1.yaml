@@ -1,0 +1,7 @@
+id: GL.1
+base: b0
+switches:
+  box_stair: {share: 0.04}
+seeds: [0]
+notes: >-
+  gap loop (owner 2026-12-11): piecewise-constant families (pulses, staircases, integer counts) at 4% of the rows, add mode

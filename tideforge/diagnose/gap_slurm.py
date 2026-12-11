@@ -6,8 +6,12 @@
                                                     one 1-GPU scoring job per B0 5M run: tfbench full tier, tuning, groups off
     python -m tideforge.diagnose.gap_slurm review   CPU node, after `gaps`: plots of the covered-but-costly clusters, hubness
                                                     and mutual k-NN density, the fill_season check of cluster 14
-    python -m tideforge.diagnose.gap_slurm probe-flat
-                                                    1 GPU: the flat-tail probe, ft3_main vs Timestral-28M
+    python -m tideforge.diagnose.gap_slurm probe-flat [--models GL.1=/path/final.pt,...]
+                                                    1 GPU: the flat-tail probe, ft3_main (or --models) vs Timestral-28M
+    python -m tideforge.diagnose.gap_slurm gl-check CPU node, after `gaps`: box_stair sample plots, low_noise report, D6 AUC of
+                                                    the new families against clusters 0 and 12
+    python -m tideforge.diagnose.gap_slurm calibrate --dev $TF_DATA/dev/<version>
+                                                    CPU node: box_stair calibration on dev tuning series outside every benchmark
     python -m tideforge.diagnose.gap_slurm b0-find  print r11's checkpoint (from its stats.json) and candidate B0 runs
 
 Which prediction folder of a run: the one with the most shards under preds/off/ (owner 2026-12-11 for timestral_28m); the
@@ -68,9 +72,26 @@ def review_body() -> str:
     return "\n".join(L) + "\n"
 
 
-def probe_body() -> str:
-    return ('run python -m tideforge.diagnose.probe_flat --ckpt "$FT3_MAIN_CKPT" --ref timestral28m '
-            '--out "$TF_ROOT/results/gap_loop/probe_flat"\necho "$(date) probe_flat JOB DONE"\n')
+def probe_body(models: list | None = None) -> str:
+    ck = " ".join(f'--ckpt "{n}={p}"' for n, p in models) if models else '--ckpt "$FT3_MAIN_CKPT"'
+    sub = "probe_flat_5m" if models else "probe_flat"
+    return (f'run python -m tideforge.diagnose.probe_flat {ck} --ref timestral28m '
+            f'--out "$TF_ROOT/results/gap_loop/{sub}"\necho "$(date) probe_flat JOB DONE"\n')
+
+
+def gl_check_body() -> str:
+    O = '"$TF_ROOT/results/gap_loop"'
+    return "\n".join([
+        "export OMP_NUM_THREADS=8",
+        'run python -m tideforge.diagnose.gl_samples --out "$TF_ROOT/results/gap_loop/gl"',
+        'run python -m tideforge.diagnose.gl_noise --out "$TF_ROOT/results/gap_loop/gl"',
+        f"run python -m tideforge.diagnose.gap_realism --gap-dir {O} --workers 32",
+        'echo "$(date) gap_gl_check JOB DONE"']) + "\n"
+
+
+def calibrate_body(dev: str) -> str:
+    return (f'export OMP_NUM_THREADS=8\nrun python -m tideforge.diagnose.calibrate --dev "{dev}" --bench-db "$TF_DATA/audit/bench" '
+            '--out "$TF_ROOT/results/gap_loop/calibration"\necho "$(date) gap_calibrate JOB DONE"\n')
 
 
 def cpu_header(name: str, time: str, account: str) -> str:
@@ -99,8 +120,9 @@ def b0_find(root: Path) -> list[str]:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=("gaps", "review", "probe-flat", "b0", "b0-find"))
-    ap.add_argument("--models", help="b0: id=checkpoint,...")
+    ap.add_argument("cmd", choices=("gaps", "review", "probe-flat", "gl-check", "calibrate", "b0", "b0-find"))
+    ap.add_argument("--models", help="b0, probe-flat: id=checkpoint,...")
+    ap.add_argument("--dev", help="calibrate: the built dev version folder")
     ap.add_argument("--time")
     ap.add_argument("--out", help="folder for the job files (default $TF_ROOT/jobs)")
     a = ap.parse_args(argv)
@@ -118,7 +140,15 @@ def main(argv=None) -> int:
     elif a.cmd == "review":
         jobs["gap_review"] = cpu_header("gap_review", a.time or "01:00:00", account) + review_body()
     elif a.cmd == "probe-flat":
-        jobs["probe_flat"] = SS.header("probe_flat", a.time or "00:30:00", account) + probe_body()
+        models = [x.split("=", 1) for x in (a.models or "").split(",") if x]
+        name = "probe_flat_5m" if models else "probe_flat"
+        jobs[name] = SS.header(name, a.time or "00:30:00", account) + probe_body(models)
+    elif a.cmd == "gl-check":
+        jobs["gap_gl_check"] = cpu_header("gap_gl_check", a.time or "01:00:00", account) + gl_check_body()
+    elif a.cmd == "calibrate":
+        if not a.dev:
+            raise SystemExit("calibrate needs --dev <built dev version folder>")
+        jobs["gap_calibrate"] = cpu_header("gap_calibrate", a.time or "02:00:00", account) + calibrate_body(a.dev)
     else:
         models = [x.split("=", 1) for x in (a.models or "").split(",") if x]
         if not models or any(len(m) != 2 or not re.fullmatch(r"[\w.-]+", m[0]) for m in models):

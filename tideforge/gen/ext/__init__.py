@@ -7,3 +7,4 @@ from tideforge.gen.ext import g1_events, g1_graph, g1_load, g1_price, g1_pv, g1_
 from tideforge.gen.ext import g2_switches  # noqa: F401
 from tideforge.gen.ext import g5_cycles, g7_demand, g7_stockout, g8_hierarchy, g9_ode, g9_tar, g10_finance  # noqa: F401
 from tideforge.gen.ext import causal_cov, e08_noise  # noqa: F401
+from tideforge.gen.ext import gl_low_noise, gl_piecewise  # noqa: F401

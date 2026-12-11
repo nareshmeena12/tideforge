@@ -17,11 +17,12 @@ groups:
   counts:
     switches: [demand, stockout, int_share]
   breaks_gaps:
-    switches: [breaks_late, breaks_rate, collapse, gaps_scattered, gaps_block, gaps_periodic, no_ffill]
+    switches: [breaks_late, breaks_rate, collapse, gaps_scattered, gaps_block, gaps_periodic, gaps_closure, no_ffill,
+               box_stair]
     gen: [gen_additions.breaks]
     train: [crop_breaks]
   dynamics:
-    switches: [ode, tar]
+    switches: [ode, tar, low_noise]
   finance:
     switches: [garch_jump]
   hierarchy:
@@ -29,6 +30,6 @@ groups:
 controls: [test_family, test_gaps, test_post, white_noise]     # tests and E0.8's control: never in a recipe
 amount:
   share: [sc_load, sc_price, sc_retail, sc_pv, sc_events, causal_graph, family_share, season_short, amfm, beats,
-          irregular_cycles, demand, stockout, int_share, ode, tar, garch_jump, hierarchy]
+          irregular_cycles, demand, stockout, int_share, ode, tar, garch_jump, hierarchy, box_stair, low_noise]
   p: [breaks_rate, collapse, gaps_scattered]
   target_lanes: [gaps_block, gaps_periodic]
