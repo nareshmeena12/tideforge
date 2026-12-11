@@ -477,13 +477,18 @@ cd $TF_ROOT/logs && sbatch $TF_ROOT/jobs/probe_flat.sbatch
 Writes `$TF_ROOT/results/gap_loop/probe_flat/probe_flat.md` and `.png`.
 - **Paste back:** density.md, fill_check.md, probe_flat.md.
 
-**J5. Gap-fill comparison** (1 GPU, 04:00:00 asked, estimate; resumable: resubmit if it runs out)
+**J5. Gap-fill comparison** (up to 6 GPU jobs, one per gap fill and groups mode, 04:00:00 each asked, estimate; resumable:
+rerun the generator and resubmit what it writes). ft3_main, full tuning tier, `--gap-fill` fill_season, fill_level, mask.
 ```
-python -m tideforge.score.slurm gap-fill
-cd $TF_ROOT/logs && sbatch $TF_ROOT/jobs/score_gapfill.sbatch
+python -m tideforge.score.slurm mem                      # first: memory per stage on one H=48 group shard
+cd $TF_ROOT/logs && sbatch $TF_ROOT/jobs/score_mem.sbatch
+python -m tideforge.score.slurm gap-fill --gpus 2        # 2 GPUs on shared = twice the host memory
+cd $TF_ROOT/logs && for f in $TF_ROOT/jobs/score_gapfill_*.sbatch; do sbatch $f; done
 ```
-ft3_main, full tuning, groups ON and OFF, `--gap-fill` fill_season (default; reuses finished shards), fill_level, mask.
-- **Paste back:** `$TF_ROOT/results/tfbench/gap_fill_ft3_main_on.md` and `_off.md`.
+A combination whose forecasts and scores are complete gets no job (delete old `score_gapfill*.sbatch` files first, or
+submit only the ones the generator lists). The generator prints the two `compare` commands; run them on a login node.
+- **Paste back:** the `mem [...]` lines of score_mem and of one groups ON job, then
+  `$TF_ROOT/results/tfbench/gap_fill_ft3_main_on.md` and `_off.md`.
 
 **J6. New families: checks before training** (CPU node, after J2; none of this trains)
 ```

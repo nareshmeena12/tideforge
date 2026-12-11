@@ -75,8 +75,10 @@ def fev_summary(cache, scores: dict, model_name: str) -> dict:
                                                                                            "n_windows")}}
 
 
-def _score_one(path: str, q: np.ndarray) -> dict:
+def _score_one(path: str, q) -> dict:
     from tideforge.score.windows import TaskCache
+    if isinstance(q, str):                          # a predict.Predictions file: the worker maps it itself
+        q = np.load(q, mmap_mode="r")
     return score_task(TaskCache(Path(path)), q)
 
 
@@ -118,7 +120,8 @@ def score_many(caches, qs: dict, workers: int = 8, log=print, label: str = "", s
             tick()
     else:
         with ProcessPoolExecutor(min(workers, len(todo))) as ex:
-            fs = {ex.submit(_score_one, str(c.path), np.asarray(qs[c.name])): c for c in todo}
+            arg = (lambda n: str(qs.path(n))) if hasattr(qs, "path") else (lambda n: np.asarray(qs[n]))
+            fs = {ex.submit(_score_one, str(c.path), arg(c.name)): c for c in todo}
             for f in as_completed(fs):
                 out[fs[f].name] = f.result()
                 n += 1

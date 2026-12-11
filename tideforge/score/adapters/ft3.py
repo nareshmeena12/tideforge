@@ -60,6 +60,15 @@ def _writable(x):
     return x
 
 
+def fp_tag(rescale: bool, gap_fill: str) -> str:
+    """The ft3 part of the prediction-cache fingerprint (predict.fingerprint)."""
+    tag = "rescale" if rescale else "raw"
+    if gap_fill == "fill_season":
+        return tag                                                  # the default: shards stay valid
+    version = GF.LEVEL_VERSION if gap_fill == "fill_level" else ""
+    return f"{tag}+gap={gap_fill}{version}"
+
+
 class Ft3(Predictor):
     def __init__(self, path, device=None, batch_size: int | None = None, model=None, name: str | None = None, log=print,
                  rescale: bool = True, gap_fill: str = "fill_season"):
@@ -87,12 +96,8 @@ class Ft3(Predictor):
     mask_path = True                              # both ft3 architectures take an observed mask
 
     @property
-    def fp_tag(self) -> str:                      # part of the prediction-cache fingerprint (predict.fingerprint)
-        tag = "rescale" if self.rescale else "raw"
-        if self.gap_fill == "fill_season":
-            return tag                                                  # the default: shards stay valid
-        version = GF.LEVEL_VERSION if self.gap_fill == "fill_level" else ""
-        return f"{tag}+gap={self.gap_fill}{version}"
+    def fp_tag(self) -> str:
+        return fp_tag(self.rescale, self.gap_fill)
 
     def groups_ok(self, horizon: int) -> bool:
         return self.groups and -(-horizon // self.pl) <= int(getattr(self.model, "max_pass_patches", 32))

@@ -85,6 +85,7 @@ def cmd_score(a) -> int:
     t_start = time.time()
     from tideforge.score import adapters as AD
     from tideforge.score import aggregate as AG
+    from tideforge.score import mem as MEM
     from tideforge.score import metrics as MT
     from tideforge.score import predict as PR
     from tideforge.score import windows as W
@@ -105,13 +106,17 @@ def cmd_score(a) -> int:
         version, tier = a.version, a.tier
         cache_root = rel.path / "_cache" / f"{tier}_{split}"
         naive_kind = "tfbench"
+    if a.horizon:
+        specs = [s for s in specs if int(s["kw"]["horizon"]) == a.horizon]
     if a.limit:
         specs = specs[:a.limit]
     print(f"{len(specs)} tasks ({version}, {tier}, {split})", flush=True)
+    mem = MEM.Monitor(log=lambda s: print(s, flush=True))
     t0 = time.time()
     caches = W.build(specs, cache_root, ctx=a.ctx, workers=a.workers, log=lambda s: print(s, flush=True))
     t_cache = time.time() - t0
     cache_bytes = sum(c.info["bytes"] for c in caches)
+    mem.stage("window cache + imports")
     raw = a.rescale == "off" and a.model not in ("seasonal_naive", "naive")
     mid = a.model_id or (model_id_of(a.model) + ("_raw" if raw else ""))
     if a.gap_fill != "fill_season":
@@ -134,25 +139,31 @@ def cmd_score(a) -> int:
         part = (k, n)
     nd = out_root / "_naive" / version / f"{tier}_{split}_{naive_kind}"
     qn, _ = PR.run(caches, nv, "off", nd, f"naive_{naive_kind}", log=lambda s: None, only=part)
+    mem.stage("seasonal naive forecasts")
     if part:
         for mode in modes:
             d = base / f"groups_{mode}"
             d.mkdir(parents=True, exist_ok=True)
-            _, st = PR.run(caches, pred, mode, d, mid, log=lambda s: print(s, flush=True), only=part)
+            _, st = PR.run(caches, pred, mode, d, mid, log=lambda s: print(s, flush=True), only=part, mem=mem)
             print(f"{mid} groups {mode.upper()} part {a.part}: {st['shards']} shards computed, {st['reused']} reused, "
                   f"{st['skipped']} left to other parts (no scoring; run without --part to score)", flush=True)
             print(f"PART_SHARDS {mode} {st['shards']} {st['shards'] + st['reused'] + st['skipped']}", flush=True)
         return 0
     plog = lambda s: print(s, flush=True)                                 # noqa: E731
     naive = MT.score_many(caches, qn, a.workers, plog, "seasonal naive", nd / "scores.json")
+    del qn
+    mem.stage("seasonal naive scoring")
     summaries = {}
     for mode in modes:
         d = base / f"groups_{mode}"
         d.mkdir(parents=True, exist_ok=True)
         t1 = time.time()
-        q, st = PR.run(caches, pred, mode, d, mid, log=lambda s: print(s, flush=True))
+        q, st = PR.run(caches, pred, mode, d, mid, log=lambda s: print(s, flush=True), mem=mem)
+        mem.stage(f"{mid} {mode} assembly")
         t_pred = time.time() - t1
         sc = MT.score_many(caches, q, a.workers, plog, f"{mid} groups {mode.upper()}")
+        del q
+        mem.stage(f"{mid} {mode} scoring")
         df = AG.task_table(specs, caches, sc, naive, mode)
         df.to_csv(d / "tasks.csv", index=False)
         AG.failure_map(df).to_csv(d / "failure_map.csv", index=False)
@@ -162,6 +173,8 @@ def cmd_score(a) -> int:
                      predict_wall_s=round(t_pred, 1), cache_s=round(t_cache, 1), cache_gib=round(cache_bytes / 2 ** 30, 3),
                      windows_per_s=round(n_win / max(t_pred, 1e-9), 1), series_per_s_model=round(
                          st["series"] / max(st["model_s"], 1e-9), 1), shards_reused=st["reused"], peak_rss_gib=peak_rss_gb(),
+                     peak_tree_gib=round(mem.run_peak, 2) or None, fingerprint=PR.fingerprint(
+                         caches, mid, mode, getattr(pred, "fp_tag", "")),
                      batch_tokens=getattr(pred, "_tok", None), total_s=round(time.time() - t_start, 1),
                      rescale=getattr(pred, "rescale", None), gap_fill=getattr(pred, "gap_fill", None), n_rel_MASE_gt20=int((df["rel_MASE"] > 20).sum()),
                      tasks_rel_MASE_gt20=df.loc[df["rel_MASE"] > 20, "task"].tolist())
@@ -242,6 +255,7 @@ def main(argv=None) -> int:
                         "the old scorer's path, results under <model_id>_raw")
     s.add_argument("--gap-fill", default="fill_season", choices=["fill_season", "fill_level", "fill_last", "mask"],
                    help="missing history values (tideforge.score.gaps_fill); non-default results go to <model_id>_<value>")
+    s.add_argument("--horizon", type=int, help="only tasks with this horizon (memory probes)")
     s.add_argument("--part", help="k/n: compute only prediction shards with sequence number %% n == k, then exit "
                                    "without scoring (run n parts, then once without --part to assemble and score)")
     s.add_argument("--batch-size", type=int, help="series (univariate) / rows (groups) per forward; default from free GPU memory")
