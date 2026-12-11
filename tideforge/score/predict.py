@@ -26,6 +26,8 @@ from pathlib import Path
 
 import numpy as np
 
+from tideforge.score.guard import NonFiniteInput
+
 
 # Bump whenever what a shard holds changes, so older shards are never reused. 2 = bae302f+ (Ft3 rescale, float64 shards);
 # every shard written before has a fingerprint without "scorer", so it can never match.
@@ -107,19 +109,24 @@ def run(caches, pred, mode: str, out_dir: Path, model_id: str, chunk_points: int
                 stats["reused"] += 1
                 continue
             t0 = time.perf_counter()
-            if kind == "plain":
-                x = _plain_inputs(caches, part, pred)
-                t1 = time.perf_counter()
-                S = caches[part[0][0]].info["seasonality"]
-                if getattr(pred, "needs_season", False):
-                    q = _by_season(pred, caches, part, x, H)
+            try:
+                if kind == "plain":
+                    x = _plain_inputs(caches, part, pred)
+                    t1 = time.perf_counter()
+                    S = caches[part[0][0]].info["seasonality"]
+                    if getattr(pred, "needs_season", False):
+                        q = _by_season(pred, caches, part, x, H)
+                    else:
+                        q = pred.predict(x, H, season=S)
                 else:
-                    q = pred.predict(x, H, season=S)
+                    tg, ps, kn = _group_inputs(caches, part, pred)
+                    t1 = time.perf_counter()
+                    res = pred.predict(tg, H, past_covariates=ps, known_covariates=kn)
+            except NonFiniteInput as e:
+                raise NonFiniteInput(f"{e}; task {_blame(pred, caches, part, kind, H)} ({mode}, H={H}, {kind})") from e
+            if kind == "plain":
                 tt, rr, dd = (np.array(v, np.int64) for v in zip(*part))
             else:
-                tg, ps, kn = _group_inputs(caches, part, pred)
-                t1 = time.perf_counter()
-                res = pred.predict(tg, H, past_covariates=ps, known_covariates=kn)
                 tt = np.concatenate([np.full(len(a), t, np.int64) for (t, _), a in zip(part, res)])
                 rr = np.concatenate([np.full(len(a), r, np.int64) for (_, r), a in zip(part, res)])
                 dd = np.concatenate([np.arange(len(a)) for a in res])
@@ -148,6 +155,21 @@ def run(caches, pred, mode: str, out_dir: Path, model_id: str, chunk_points: int
     if missing:
         raise RuntimeError(f"predictions missing for {len(missing)} tasks: {missing[:5]}")
     return q_all, stats
+
+
+def _blame(pred, caches, part, kind, H) -> str:
+    """After the guard fired on a shard: run its tasks one at a time and name the first that fires again."""
+    for t in sorted({u[0] for u in part}):
+        units = [u for u in part if u[0] == t]
+        try:
+            if kind == "plain":
+                pred.predict(_plain_inputs(caches, units, pred), H, season=caches[t].info["seasonality"])
+            else:
+                tg, ps, kn = _group_inputs(caches, units, pred)
+                pred.predict(tg, H, past_covariates=ps, known_covariates=kn)
+        except NonFiniteInput:
+            return caches[t].name
+    return "unknown, one of " + ", ".join(sorted({caches[u[0]].name for u in part}))
 
 
 def _by_season(pred, caches, part, x, H):

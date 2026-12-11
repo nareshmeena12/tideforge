@@ -9,6 +9,8 @@ not the file). One GPU per job (shared QOS); everything runs offline (fetch firs
         the scale fix check: diag_scale on the 4 exploding tasks per model, fev-bench with rescale on (ft3_main), full tier
         groups OFF with rescale off and on per model (tasks with rel MASE > 20 before / after).
     python -m tideforge.score.slurm score --model CKPT [--model-id ID] [--tier full] [--groups auto] [--locked] [--time 01:00:00]
+    python -m tideforge.score.slurm gap-fill [--model $FT3_MAIN_CKPT] [--model-id ft3_main] [--time 04:00:00]
+        the full tuning tier, groups ON and OFF, with --gap-fill fill_season, fill_level and mask, then the comparison
 """
 from __future__ import annotations
 
@@ -84,6 +86,17 @@ def rescale_body(models: list[tuple[str, str]]) -> str:
     return "\n".join(L) + "\n"
 
 
+def gap_fill_body(a) -> str:
+    mid = a.model_id
+    L = [f'run python -m tideforge.score.run score --model "{a.model}" --model-id {mid} --tier full --groups both --gap-fill {h}'
+         for h in ("fill_season", "fill_level", "mask")]
+    for g in ("on", "off"):
+        d = " ".join(f'"$TF_ROOT/results/tfbench/{mid}{s}/v1.1.0/full_tuning/groups_{g}"' for s in ("", "_fill_level", "_mask"))
+        L.append(f'run python -m tideforge.score.run compare {d} --out "$TF_ROOT/results/tfbench/gap_fill_{mid}_{g}.md"')
+    L.append('echo "$(date) score_gapfill JOB DONE"')
+    return "\n".join(L) + "\n"
+
+
 def score_body(a) -> str:
     extra = f" --model-id {a.model_id}" if a.model_id else ""
     extra += " --locked" if a.locked else ""
@@ -108,13 +121,17 @@ def main(argv=None) -> int:
     s.add_argument("--version", default="v1.1.0")
     s.add_argument("--locked", action="store_true")
     s.add_argument("--time", default="01:00:00")
-    for p in (c, r, s):
+    g = sub.add_parser("gap-fill")
+    g.add_argument("--model", default="$FT3_MAIN_CKPT")
+    g.add_argument("--model-id", default="ft3_main")
+    g.add_argument("--time", default="04:00:00")
+    for p in (c, r, s, g):
         p.add_argument("--out")
     a = ap.parse_args(argv)
     root, account = os.environ.get("TF_ROOT"), os.environ.get("NERSC_ACCOUNT")
     if not account:
         raise SystemExit("NERSC_ACCOUNT is not set (source scripts/perlmutter/env.sh)")
-    name = {"check": "score_check", "rescale": "score_rescale"}.get(a.cmd) or f"score_{a.model_id or Path(a.model).stem}_{a.tier}" + ("_locked" if a.locked else "")
+    name = {"check": "score_check", "rescale": "score_rescale", "gap-fill": "score_gapfill"}.get(a.cmd) or f"score_{a.model_id or Path(a.model).stem}_{a.tier}" + ("_locked" if a.locked else "")
     if not a.out and not root:
         raise SystemExit("TF_ROOT is not set and no --out given")
     p = Path(a.out) if a.out else Path(root) / "jobs" / f"{name}.sbatch"
@@ -124,6 +141,8 @@ def main(argv=None) -> int:
         if any(len(m) != 2 or not re.fullmatch(r"[\w.-]+", m[0]) for m in models):
             raise SystemExit("--models: id=checkpoint,... (ids: letters, digits, _ . -)")
         body = rescale_body(models)
+    elif a.cmd == "gap-fill":
+        body = gap_fill_body(a)
     else:
         body = check_body() if a.cmd == "check" else score_body(a)
     p.write_bytes((header(name, a.time, account) + body).encode("utf-8"))

@@ -114,7 +114,10 @@ def cmd_score(a) -> int:
     cache_bytes = sum(c.info["bytes"] for c in caches)
     raw = a.rescale == "off" and a.model not in ("seasonal_naive", "naive")
     mid = a.model_id or (model_id_of(a.model) + ("_raw" if raw else ""))
-    pred = AD.get(a.model, device=a.device, batch_size=a.batch_size, naive_kind=naive_kind, rescale=not raw)
+    if a.gap_fill != "fill_season":
+        mid += f"_{a.gap_fill}"                # own result folder: tasks.csv of the default run is never overwritten
+    pred = AD.get(a.model, device=a.device, batch_size=a.batch_size, naive_kind=naive_kind, rescale=not raw,
+                  gap_fill=a.gap_fill)
     pred.name = mid
     modes = {"auto": ["on" if pred.groups else "off"], "on": ["on"], "off": ["off"], "both": ["on", "off"]}[a.groups]
     if not pred.groups:
@@ -160,7 +163,7 @@ def cmd_score(a) -> int:
                      windows_per_s=round(n_win / max(t_pred, 1e-9), 1), series_per_s_model=round(
                          st["series"] / max(st["model_s"], 1e-9), 1), shards_reused=st["reused"], peak_rss_gib=peak_rss_gb(),
                      batch_tokens=getattr(pred, "_tok", None), total_s=round(time.time() - t_start, 1),
-                     rescale=getattr(pred, "rescale", None), n_rel_MASE_gt20=int((df["rel_MASE"] > 20).sum()),
+                     rescale=getattr(pred, "rescale", None), gap_fill=getattr(pred, "gap_fill", None), n_rel_MASE_gt20=int((df["rel_MASE"] > 20).sum()),
                      tasks_rel_MASE_gt20=df.loc[df["rel_MASE"] > 20, "task"].tolist())
         extra = ""
         if a.fev_bench:
@@ -237,6 +240,8 @@ def main(argv=None) -> int:
     s.add_argument("--rescale", default="on", choices=["on", "off"],
                    help="ft3 models: map each series to (y - median) / MAD in float64 before the model (default on); off = "
                         "the old scorer's path, results under <model_id>_raw")
+    s.add_argument("--gap-fill", default="fill_season", choices=["fill_season", "fill_level", "fill_last", "mask"],
+                   help="missing history values (tideforge.score.gaps_fill); non-default results go to <model_id>_<value>")
     s.add_argument("--part", help="k/n: compute only prediction shards with sequence number %% n == k, then exit "
                                    "without scoring (run n parts, then once without --part to assemble and score)")
     s.add_argument("--batch-size", type=int, help="series (univariate) / rows (groups) per forward; default from free GPU memory")

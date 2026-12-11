@@ -477,6 +477,14 @@ cd $TF_ROOT/logs && sbatch $TF_ROOT/jobs/probe_flat.sbatch
 Writes `$TF_ROOT/results/gap_loop/probe_flat/probe_flat.md` and `.png`.
 - **Paste back:** density.md, fill_check.md, probe_flat.md.
 
+**J5. Gap-fill comparison** (1 GPU, 04:00:00 asked, estimate; resumable: resubmit if it runs out)
+```
+python -m tideforge.score.slurm gap-fill
+cd $TF_ROOT/logs && sbatch $TF_ROOT/jobs/score_gapfill.sbatch
+```
+ft3_main, full tuning, groups ON and OFF, `--gap-fill` fill_season (default; reuses finished shards), fill_level, mask.
+- **Paste back:** `$TF_ROOT/results/tfbench/gap_fill_ft3_main_on.md` and `_off.md`.
+
 ---
 
 ## Dependencies at a glance

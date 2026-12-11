@@ -10,7 +10,9 @@ context. For each series of the cluster (its units' full past, last 8192 points,
   chained        share copied from a value that was itself filled
   last_value     share filled with the last observed value (first season, or S <= 1)
   age_median/max age of the observed value behind a filled point, in seasons (0 for last-value fills inside a short gap)
-  stale_age      share of filled points whose source is more than 3 seasons old
+  stale_age      share of filled points whose source is 2 or more seasons old ("stale donor")
+  level_fallback share of missing points --gap-fill fill_level fills with the last value (no donor season)
+  level_stale    share of missing points whose fill_level donor is 2 or more seasons back
   periodic       share of missing points whose phase is missing in more than 80% of the seasons
 Writes fill_check.csv, fill_check.md and fill_check.png (the last 7 seasons of 4 series, raw and filled) into --gap-dir.
 """
@@ -22,6 +24,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+from tideforge.score import gaps_fill as GF
 
 
 def fill_origin(a, S: int) -> tuple[np.ndarray, np.ndarray]:
@@ -53,8 +57,11 @@ def series_stats(x, S: int) -> dict:
     r = dict(L=len(x), S=S, nan_share=float(miss.mean()) if len(x) else 0.0)
     if not n:
         return {**r, **{k: 0.0 for k in ("from_observed", "chained", "last_value", "age_median", "age_max", "stale_age",
-                                           "periodic")}}
+                                           "periodic", "level_fallback", "level_stale")}}
     age = (np.arange(len(x)) - origin)[miss] / max(S, 1)
+    lag = GF.donor_lags(ok, S)[miss]
+    if S <= 1:
+        lag = np.full(n, GF.FALLBACK)
     per = 0.0
     if S > 1 and len(x) >= 2 * S:
         ph = np.arange(len(x)) % S
@@ -62,7 +69,24 @@ def series_stats(x, S: int) -> dict:
         per = float((frac[ph[miss]] > 0.8).mean())
     return {**r, "from_observed": float((kind[miss] == 1).mean()), "chained": float((kind[miss] == 2).mean()),
             "last_value": float((kind[miss] == 3).mean()), "age_median": float(np.median(age)), "age_max": float(age.max()),
-            "stale_age": float((age > 3).mean()), "periodic": per}
+            "stale_age": float((age >= 2).mean()), "periodic": per,
+            "level_fallback": float((lag == GF.FALLBACK).mean()), "level_stale": float((lag >= 2).mean())}
+
+
+def stale_summary(df: pd.DataFrame) -> list[str]:
+    """Series-level shares and how far back, for the head of fill_check.md."""
+    g = df[df["nan_share"] > 0]
+    if g.empty:
+        return ["No series with gaps."]
+    st = g[g["stale_age"] > 0]
+    far = (f"; oldest source per such series: median {st['age_max'].median():.0f}, "
+           f"90th percentile {st['age_max'].quantile(0.9):.0f}, max {st['age_max'].max():.0f} seasons") if len(st) else ""
+    fb, ls = g[g["level_fallback"] > 0], g[g["level_stale"] > 0]
+    return [f"- fill_season: {len(st)} of {len(g)} series with gaps ({len(st) / len(g):.0%}) hold values from a source 2 or "
+            f"more seasons old{far}.",
+            f"- fill_level: no donor season (last-value fallback) in {len(fb)} series ({len(fb) / len(g):.0%}), "
+            f"{g['level_fallback'].mean():.0%} of their missing points on average over series with gaps; donor 2 or more "
+            f"seasons back in {len(ls)} series ({len(ls) / len(g):.0%})."]
 
 
 def main(argv=None) -> int:
@@ -97,10 +121,12 @@ def main(argv=None) -> int:
     df = pd.DataFrame(rows)
     df.to_csv(out / "fill_check.csv", index=False)
     gappy = df[df["nan_share"] > 0]
-    cols = ["nan_share", "from_observed", "chained", "last_value", "age_median", "age_max", "stale_age", "periodic"]
+    cols = ["nan_share", "from_observed", "chained", "last_value", "age_median", "age_max", "stale_age", "periodic",
+            "level_fallback", "level_stale"]
     per_task = gappy.groupby(["task", "S"])[cols].mean().reset_index()
     head = [f"# fill_season on cluster {a.cluster}", "",
-            f"{len(df)} units, {len(gappy)} with gaps. Means over the units with gaps, per task:", "",
+            f"{len(df)} units, {len(gappy)} with gaps.", "", *stale_summary(df), "",
+            "Means over the units with gaps, per task:", "",
             _md(per_task.round(3).head(40)), ""]
     (out / "fill_check.md").write_text("\n".join(head), encoding="utf-8")
     print("\n".join(head), flush=True)

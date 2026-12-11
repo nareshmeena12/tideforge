@@ -2,6 +2,8 @@
 ft3_core.forecast_left_padded (univariate) and ft3_core.forecast_groups (groups ON), the model built by tideforge.model.load
 (strict; M1 / gated / adapter options from the checkpoint's cfg). Inputs are prepared as the old scorer did: the last 8192
 points, history gaps filled one season back (score_twins.fill_season); bf16 autocast on CUDA inside ft3_core, as before.
+gap_fill (tideforge.score.gaps_fill) changes what happens to TARGET gaps; "mask" also leaves covariate gaps unobserved (E0.3's
+nan_variants functions). Every forward runs under tideforge.score.guard.
 
 Batching: univariate series are bucketed by padded length here (forecast_left_padded buckets the same way inside, so the
 result does not change) and each bucket gets its own batch size from a token budget; groups get a row count from the same
@@ -21,7 +23,9 @@ from __future__ import annotations
 
 import numpy as np
 
+from tideforge.score import gaps_fill as GF
 from tideforge.score.adapters.base import Predictor
+from tideforge.score.guard import guard
 
 MAX_CTX = 8192
 SAFETY = 0.6                    # share of free memory the budget may use
@@ -58,7 +62,7 @@ def _writable(x):
 
 class Ft3(Predictor):
     def __init__(self, path, device=None, batch_size: int | None = None, model=None, name: str | None = None, log=print,
-                 rescale: bool = True):
+                 rescale: bool = True, gap_fill: str = "fill_season"):
         import torch
         from tideforge.eval import thirdparty
         self.C, self.S_ = thirdparty.ft3_core(), thirdparty.score_twins()
@@ -76,16 +80,25 @@ class Ft3(Predictor):
         self._tok = None
         self.log = log
         self.rescale = rescale
+        if gap_fill not in GF.HOW:
+            raise ValueError(f"gap fill {gap_fill!r}: one of {GF.HOW}")
+        self.gap_fill = gap_fill
+
+    mask_path = True                              # both ft3 architectures take an observed mask
 
     @property
     def fp_tag(self) -> str:                      # part of the prediction-cache fingerprint (predict.fingerprint)
-        return "rescale" if self.rescale else "raw"
+        tag = "rescale" if self.rescale else "raw"
+        return tag if self.gap_fill == "fill_season" else f"{tag}+gap={self.gap_fill}"   # default: shards stay valid
 
     def groups_ok(self, horizon: int) -> bool:
         return self.groups and -(-horizon // self.pl) <= int(getattr(self.model, "max_pass_patches", 32))
 
     def prepare(self, past, season):
-        return self.S_.fill_season(np.asarray(past, dtype=np.float64)[-self.max_context:], season)
+        y = np.asarray(past, dtype=np.float64)[-self.max_context:]
+        if self.gap_fill == "fill_season":
+            return self.S_.fill_season(y, season)
+        return GF.fill(y, season, self.gap_fill)
 
     # ---- batch size ------------------------------------------------------------------------------------------------------
     def tokens(self) -> int:
@@ -130,7 +143,8 @@ class Ft3(Predictor):
                                 known_covariates or [[]] * len(contexts), horizon)
         pl, C = self.pl, self.max_context
         hp = -(-horizon // pl) * pl
-        nfin = [int(np.isfinite(np.asarray(c)).sum()) for c in contexts]
+        masked = self.gap_fill == "mask"           # gaps keep their positions: the length counts, not the finite points
+        nfin = [len(c) if masked else int(np.isfinite(np.asarray(c)).sum()) for c in contexts]
         Lp = np.array([max(pl, -(-min(max(n, 1), C) // pl) * pl) for n in nfin])
         out = np.zeros((len(contexts), len(self.quantile_levels), horizon), np.float64)
         if self.rescale:
@@ -140,13 +154,42 @@ class Ft3(Predictor):
             idx = np.flatnonzero(Lp == L)
             bs = self.batch_size or max(1, self.tokens() // (L + hp))
             ser = [_writable(contexts[i]) for i in idx]
-            _, q = self._retry(lambda n: self.C.forecast_left_padded(self.model, ser, horizon, self.device, max_ctx=C,
-                                                                     batch_size=n), bs)
+            _, q = self._retry(lambda n: self._univariate(ser, horizon, n), bs)
             out[idx] = q
         if self.rescale:
             for i, (_, c, s) in enumerate(zcs):
                 out[i] = out[i] * s + c
         return np.sort(out, axis=1)
+
+    def _univariate(self, series, horizon, batch_size):
+        fn = self.C.forecast_left_padded
+        if self.gap_fill == "mask":
+            from tideforge.eval import nan_variants
+            fn = nan_variants.forecast_left_padded_masked
+        with guard(self.model):
+            return fn(self.model, series, horizon, self.device, max_ctx=self.max_context, batch_size=batch_size)
+
+    def _grouped(self, groups, horizon, rows):
+        with guard(self.model):
+            if self.gap_fill != "mask":
+                return self.C.forecast_groups(self.model, groups, horizon, self.device, max_ctx=self.max_context, rows=rows)
+            from tideforge.eval import nan_variants
+            # a lone target without covariates: forecast_groups deletes its NaN inline, so it takes the masked path here
+            solo = [i for i, g in enumerate(groups) if len(g["targets"]) == 1 and not g["past"] and not g["known"]]
+            rest = [i for i in range(len(groups)) if i not in set(solo)]
+            res = [None] * len(groups)
+            if rest:
+                with nan_variants.use_variant("cov_mask"):     # masked lanes and masked known future
+                    out = self.C.forecast_groups(self.model, [groups[i] for i in rest], horizon, self.device,
+                                                 max_ctx=self.max_context, rows=rows)
+                for i, r in zip(rest, out):
+                    res[i] = r
+            if solo:
+                p, q = nan_variants.forecast_left_padded_masked(self.model, [groups[i]["targets"][0] for i in solo], horizon,
+                                                                self.device, max_ctx=self.max_context, batch_size=rows)
+                for j, i in enumerate(solo):
+                    res[i] = (p[j:j + 1], q[j:j + 1])
+            return res
 
     def _groups(self, targets, past, known, horizon):
         pl, C = self.pl, self.max_context
@@ -168,7 +211,7 @@ class Ft3(Predictor):
         Lc = max((min(C, len(np.asarray(x))) for g in targets for x in g), default=pl)
         W = (-(-Lc // pl) + -(-horizon // pl)) * pl
         rows = self.batch_size or max(1, self.tokens() // W)
-        res = self._retry(lambda n: self.C.forecast_groups(self.model, groups, horizon, self.device, max_ctx=C, rows=n), rows)
+        res = self._retry(lambda n: self._grouped(groups, horizon, n), rows)
         out = [np.asarray(q, dtype=np.float64) for _, q in res]
         if back is not None:
             out = [q * np.array([s for _, s in b])[:, None, None] + np.array([c for c, _ in b])[:, None, None]
