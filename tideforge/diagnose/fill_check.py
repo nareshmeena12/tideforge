@@ -1,0 +1,126 @@
+"""What does the scorer's fill_season put into gaps? (owner 2026-12-11, cluster 14: periodic gaps)
+
+    python -m tideforge.diagnose.fill_check --gap-dir $TF_ROOT/results/gap_loop [--cluster 14] [--n 12]
+
+fill_season (score_twins) fills in time order with out[t - S] when t >= S, else the last observed value; out[t - S] may itself
+be a filled value. So a gap that recurs at the same phase carries the value used for its FIRST occurrence through the whole
+context. For each series of the cluster (its units' full past, last 8192 points, as the adapter prepares it):
+  nan_share      missing share
+  from_observed  share of filled points copied from an observed value one season back
+  chained        share copied from a value that was itself filled
+  last_value     share filled with the last observed value (first season, or S <= 1)
+  age_median/max age of the observed value behind a filled point, in seasons (0 for last-value fills inside a short gap)
+  stale_age      share of filled points whose source is more than 3 seasons old
+  periodic       share of missing points whose phase is missing in more than 80% of the seasons
+Writes fill_check.csv, fill_check.md and fill_check.png (the last 7 seasons of 4 series, raw and filled) into --gap-dir.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+
+def fill_origin(a, S: int) -> tuple[np.ndarray, np.ndarray]:
+    """(origin, kind) of fill_season after the leading NaNs are dropped: origin[t] = index of the observed value at t;
+    kind 0 observed, 1 season back from an observed point, 2 season back from a filled point, 3 last value."""
+    y = np.asarray(a, np.float64)
+    ok = np.isfinite(y)
+    if not ok.any():
+        return np.arange(len(y)), np.zeros(len(y), int)
+    y, ok = y[int(np.argmax(ok)):], ok[int(np.argmax(ok)):]
+    last = np.maximum.accumulate(np.where(ok, np.arange(len(y)), 0))
+    origin, kind = np.arange(len(y)), np.zeros(len(y), int)
+    for t in np.flatnonzero(~ok):
+        if S > 1 and t >= S:                       # out[t - S] is finite: observed, or filled earlier
+            origin[t], kind[t] = origin[t - S], 1 if ok[t - S] else 2
+        else:
+            origin[t], kind[t] = last[t], 3
+    return origin, kind
+
+
+def series_stats(x, S: int) -> dict:
+    x = np.asarray(x, np.float64)
+    ok = np.isfinite(x)
+    if ok.any():
+        x, ok = x[int(np.argmax(ok)):], ok[int(np.argmax(ok)):]
+    origin, kind = fill_origin(x, S)
+    miss = ~ok
+    n = int(miss.sum())
+    r = dict(L=len(x), S=S, nan_share=float(miss.mean()) if len(x) else 0.0)
+    if not n:
+        return {**r, **{k: 0.0 for k in ("from_observed", "chained", "last_value", "age_median", "age_max", "stale_age",
+                                           "periodic")}}
+    age = (np.arange(len(x)) - origin)[miss] / max(S, 1)
+    per = 0.0
+    if S > 1 and len(x) >= 2 * S:
+        ph = np.arange(len(x)) % S
+        frac = np.bincount(ph, weights=miss, minlength=S) / np.bincount(ph, minlength=S)
+        per = float((frac[ph[miss]] > 0.8).mean())
+    return {**r, "from_observed": float((kind[miss] == 1).mean()), "chained": float((kind[miss] == 2).mean()),
+            "last_value": float((kind[miss] == 3).mean()), "age_median": float(np.median(age)), "age_max": float(age.max()),
+            "stale_age": float((age > 3).mean()), "periodic": per}
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--gap-dir", required=True)
+    ap.add_argument("--cluster", type=int, default=14)
+    ap.add_argument("--n", type=int, default=12)
+    ap.add_argument("--version", default="v1.1.0")
+    ap.add_argument("--tier", default="full")
+    ap.add_argument("--release-root")
+    a = ap.parse_args(argv)
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from tideforge.diagnose import export as EX
+    from tideforge.eval import thirdparty
+    from tideforge.tfbench.report import _md
+    fill = thirdparty.score_twins().fill_season
+    out = Path(a.gap_dir)
+    u = pd.read_parquet(out / "real_units.parquet")
+    u = u[u["cluster"] == a.cluster]
+    if u.empty:
+        raise SystemExit(f"cluster {a.cluster}: no units")
+    _, caches = EX.load_release(a.version, a.tier, a.release_root)
+    by = {c.name: c for c in caches}
+    rows, kept = [], []
+    for r in u.itertuples():
+        x = by[r.task].past(int(r.row), int(r.dim))[-8192:]
+        rows.append(dict(task=r.task, row=r.row, dim=r.dim, weight=r.w, **series_stats(x, int(r.S))))
+        kept.append((x, int(r.S)))
+    df = pd.DataFrame(rows)
+    df.to_csv(out / "fill_check.csv", index=False)
+    gappy = df[df["nan_share"] > 0]
+    cols = ["nan_share", "from_observed", "chained", "last_value", "age_median", "age_max", "stale_age", "periodic"]
+    per_task = gappy.groupby(["task", "S"])[cols].mean().reset_index()
+    head = [f"# fill_season on cluster {a.cluster}", "",
+            f"{len(df)} units, {len(gappy)} with gaps. Means over the units with gaps, per task:", "",
+            _md(per_task.round(3).head(40)), ""]
+    (out / "fill_check.md").write_text("\n".join(head), encoding="utf-8")
+    print("\n".join(head), flush=True)
+    pick = gappy.sort_values("chained", ascending=False).drop_duplicates("task").head(4).index
+    if len(pick):
+        fig, axs = plt.subplots(len(pick), 1, figsize=(16, 3 * len(pick)), squeeze=False)
+        for ax, i in zip(axs[:, 0], pick):
+            x, S = kept[i]
+            first = int(np.argmax(np.isfinite(x)))
+            x = x[first:]
+            n = min(len(x), 7 * max(S, 24))
+            f = fill(x, S)
+            ax.plot(np.where(np.isfinite(x[-n:]), np.nan, f[-n:]), color="tab:red", lw=1.2, label="filled")
+            ax.plot(x[-n:], color="0.2", lw=0.8, label="observed")
+            ax.set_title(f"{df.task[i]} row {df.row[i]} (S={S}, last {n} steps)", fontsize=9)
+            ax.legend(fontsize=7)
+        fig.tight_layout()
+        fig.savefig(out / "fill_check.png", dpi=110)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

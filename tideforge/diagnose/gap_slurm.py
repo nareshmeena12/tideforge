@@ -4,6 +4,10 @@
                                                     gap list, plots -> $TF_ROOT/results/gap_loop
     python -m tideforge.diagnose.gap_slurm b0 --models id=/path/final.pt,...
                                                     one 1-GPU scoring job per B0 5M run: tfbench full tier, tuning, groups off
+    python -m tideforge.diagnose.gap_slurm review   CPU node, after `gaps`: plots of the covered-but-costly clusters, hubness
+                                                    and mutual k-NN density, the fill_season check of cluster 14
+    python -m tideforge.diagnose.gap_slurm probe-flat
+                                                    1 GPU: the flat-tail probe, ft3_main vs Timestral-28M
     python -m tideforge.diagnose.gap_slurm b0-find  print r11's checkpoint (from its stats.json) and candidate B0 runs
 
 Which prediction folder of a run: the one with the most shards under preds/off/ (owner 2026-12-11 for timestral_28m); the
@@ -24,12 +28,14 @@ VERSION = "v1.1.0"
 RUNS = ("ft3_main", "timestral_28m")
 
 
+BEST = ('# the prediction folder with the most finished shards\n'
+        'best() { for d in "$1"/preds/off/*/; do printf "%s %s\\n" "$(ls "$d" | grep -c \'^H.*_[0-9]\\{5\\}\\.npz$\')" "${d%/}"; '
+        'done | sort -rn | head -1 | cut -d" " -f2-; }')
+
+
 def gaps_body() -> str:
     L = [f'R="$TF_ROOT/results/tfbench"; S="{VERSION}/full_tuning/groups_off"; O="$TF_ROOT/results/gap_loop"; mkdir -p "$O"',
-         'export OMP_NUM_THREADS=1',
-         '# the prediction folder with the most finished shards',
-         'best() { for d in "$1"/preds/off/*/; do printf "%s %s\\n" "$(ls "$d" | grep -c \'^H.*_[0-9]\\{5\\}\\.npz$\')" "${d%/}"; '
-         'done | sort -rn | head -1 | cut -d" " -f2-; }']
+         'export OMP_NUM_THREADS=1', BEST]
     for m in RUNS:
         L.append(f'P_{m}="$(best "$R/{m}/$S")"; echo "{m} predictions: $P_{m}"')
         L.append(f'run python -m tideforge.diagnose.export --preds "$P_{m}" --tasks-csv "$R/{m}/$S/tasks.csv" '
@@ -44,6 +50,27 @@ def gaps_body() -> str:
              '--preds timestral_28m="$P_timestral_28m" --workers 32')
     L.append('echo "$(date) gap_loop JOB DONE"')
     return "\n".join(L) + "\n"
+
+
+COVERED = "29,11,3,9,23,10"
+
+
+def review_body() -> str:
+    L = [f'R="$TF_ROOT/results/tfbench"; S="{VERSION}/full_tuning/groups_off"; O="$TF_ROOT/results/gap_loop"',
+         'export OMP_NUM_THREADS=8', BEST]
+    for m in RUNS:
+        L.append(f'P_{m}="$(best "$R/{m}/$S")"; echo "{m} predictions: $P_{m}"')
+    L.append(f'run python -m tideforge.diagnose.gap_plots --gap-dir "$O" --clusters {COVERED} --preds ft3_main="$P_ft3_main" '
+             '--preds timestral_28m="$P_timestral_28m" --workers 32')
+    L.append(f'run python -m tideforge.diagnose.density --gap-dir "$O" --covered {COVERED}')
+    L.append('run python -m tideforge.diagnose.fill_check --gap-dir "$O" --cluster 14')
+    L.append('echo "$(date) gap_review JOB DONE"')
+    return "\n".join(L) + "\n"
+
+
+def probe_body() -> str:
+    return ('run python -m tideforge.diagnose.probe_flat --ckpt "$FT3_MAIN_CKPT" --ref timestral28m '
+            '--out "$TF_ROOT/results/gap_loop/probe_flat"\necho "$(date) probe_flat JOB DONE"\n')
 
 
 def cpu_header(name: str, time: str, account: str) -> str:
@@ -72,7 +99,7 @@ def b0_find(root: Path) -> list[str]:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=("gaps", "b0", "b0-find"))
+    ap.add_argument("cmd", choices=("gaps", "review", "probe-flat", "b0", "b0-find"))
     ap.add_argument("--models", help="b0: id=checkpoint,...")
     ap.add_argument("--time")
     ap.add_argument("--out", help="folder for the job files (default $TF_ROOT/jobs)")
@@ -88,6 +115,10 @@ def main(argv=None) -> int:
     jobs = {}
     if a.cmd == "gaps":
         jobs["gap_loop"] = cpu_header("gap_loop", a.time or "04:00:00", account) + gaps_body()
+    elif a.cmd == "review":
+        jobs["gap_review"] = cpu_header("gap_review", a.time or "01:00:00", account) + review_body()
+    elif a.cmd == "probe-flat":
+        jobs["probe_flat"] = SS.header("probe_flat", a.time or "00:30:00", account) + probe_body()
     else:
         models = [x.split("=", 1) for x in (a.models or "").split(",") if x]
         if not models or any(len(m) != 2 or not re.fullmatch(r"[\w.-]+", m[0]) for m in models):

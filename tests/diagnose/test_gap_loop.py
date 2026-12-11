@@ -159,6 +159,21 @@ def test_export_on_release(release, tmp_path, tiny_ckpt):
                     str(release.parent), "--workers", "1", "--n-synth", "64", "--n-boot", "20"]) == 0
     assert "Gaps with thermobench included" in (out / "summary.md").read_text() and (out / "gaps.csv").exists()
     assert len(pd.read_parquet(out / "real_units.parquet")) == len(GP.load_series(out / "real_contexts.npz"))
+    cov = PL.plot(g, {"tiny": preds}, caches, clusters=None)
+    pd.DataFrame([dict(cluster=0, share=1.0, density=0.9, cost_ref=0.01, description="x")]).to_csv(g / "clusters.csv", index=False)
+    cov = PL.plot(g, {"tiny": preds}, caches, clusters=[0])
+    assert [f.name for f in cov] == ["covered01_cluster0.png"]
+    from tideforge.diagnose import density as DN
+    from tideforge.diagnose import fill_check as FC
+    GP.features_of([sine(200, 7, 0.1, seed=i) for i in range(40)]).assign(cluster=0).to_parquet(g / "b0_features.parquet", index=False)
+    ru = pd.read_parquet(g / "real_units.parquet").assign(w=1.0, k_ref=0.001, tw=1.0)
+    ru.to_parquet(g / "real_units.parquet", index=False)
+    pd.read_csv(g / "clusters.csv").assign(cost_ref_lo=0.005).to_csv(g / "clusters.csv", index=False)
+    assert DN.main(["--gap-dir", str(g), "--covered", "0", "--k", "3"]) == 0
+    assert "mutual 3-NN" in (g / "density.md").read_text() and len(pd.read_csv(g / "density.csv")) == 1
+    assert FC.main(["--gap-dir", str(g), "--cluster", "0", "--version", release.name, "--release-root",
+                    str(release.parent)]) == 0
+    assert (g / "fill_check.csv").exists()
     bad = tmp_path / "bad"
     shutil.copytree(preds, bad)
     f = sorted(bad.glob("H*.npz"))[0]
@@ -214,6 +229,14 @@ def test_jobs(tmp_path, monkeypatch, capsys):
         for f in (tmp_path / "jobs").glob("*.sbatch"):
             r = subprocess.run(["bash", "-n"], input=f.read_bytes(), capture_output=True)
             assert r.returncode == 0, r.stderr.decode()
+    assert GS.main(["review"]) == 0 and GS.main(["probe-flat"]) == 0
+    rv = (tmp_path / "jobs" / "gap_review.sbatch").read_text()
+    assert "--clusters 29,11,3,9,23,10" in rv and "-C cpu" in rv and "diagnose.density" in rv and "--cluster 14" in rv
+    assert "--gpus=1" in (tmp_path / "jobs" / "probe_flat.sbatch").read_text()
+    if shutil.which("bash"):
+        for f in (tmp_path / "jobs").glob("*.sbatch"):
+            r = subprocess.run(["bash", "-n"], input=f.read_bytes(), capture_output=True)
+            assert r.returncode == 0, r.stderr.decode()
     runs = tmp_path / "runs"
     for n in ("E0.7-a-s1", "R1.1-b-s0"):
         (runs / n).mkdir(parents=True)
@@ -224,3 +247,50 @@ def test_jobs(tmp_path, monkeypatch, capsys):
     assert GS.main(["b0-find"]) == 0
     out = capsys.readouterr().out
     assert "R1.1-b-s0" in out and "E0.7-a-s1" in out
+
+
+# ------------------------------------------------------------------------------------------------------------ M2
+def test_fill_origin_matches_fill_season():
+    from tideforge.diagnose import fill_check as FC
+    from tideforge.eval import thirdparty
+    fill = thirdparty.score_twins().fill_season
+    S = 8
+    y = np.array([100 * d + h for d in range(6) for h in range(S)], float)
+    y[np.arange(len(y)) % S >= 6] = np.nan                     # closed two steps every day
+    y[:3] = np.nan                                             # leading gap: dropped
+    y[20] = np.nan
+    for S_ in (1, S, 13):
+        origin, kind = FC.fill_origin(y, S_)
+        cut = y[3:]
+        np.testing.assert_allclose(cut[origin], fill(y, S_))
+    r = FC.series_stats(y, S)
+    assert r["chained"] > 0.5 and r["age_max"] >= 4 and r["periodic"] > 0.8
+    np.testing.assert_allclose(fill(y, S).reshape(-1)[-2:], [5.0, 5.0])       # the first closure's value, 5 days later
+
+
+def test_mutual_knn_density_is_not_fooled_by_a_hub():
+    from tideforge.diagnose import density as DN
+    real = RNG.normal(size=(200, 3))
+    near = real + 0.01 * RNG.normal(size=real.shape)
+    hub = np.zeros((1, 3))
+    far = 50 + RNG.normal(size=(199, 3))
+    grp = np.arange(200).astype(str)
+    syn_good, _ = DN.mutual_counts(real, near, grp, k=5)
+    syn_hub, _ = DN.mutual_counts(real, np.vstack([hub, far]), grp, k=5)
+    assert (syn_good > 0).mean() > 0.9 and (syn_hub > 0).sum() <= 5      # one hub supports at most k units
+    units = pd.DataFrame(dict(source_group=grp, w=1.0, cluster=0))
+    t = DN.table(units, real, RNG.normal(size=(200, 3)), k=5)              # an independent draw from the same law
+    assert 0.7 < t["density_mknn"][0] < 1.3
+    assert DN.table(units, real, far, k=5)["density_mknn"][0] == 0
+
+
+def test_flat_probe_scores():
+    from tideforge.diagnose import probe_flat as PF
+    a, b = PF.series(3, 64), PF.series(3, 256)
+    assert len(a[0]) == 2112 and np.array_equal(a[0][:2048], b[0][:2048]) and a[0][-1] == b[0][-1]
+    assert np.ptp(b[0][-256:]) == 0
+    wobble = lambda xs, H: np.stack([x[-1] + np.sin(np.arange(H)) for x in xs])
+    flat = lambda xs, H: np.stack([np.full(H, x[-1]) for x in xs])
+    df, med = PF.run({"flat": flat, "wobble": wobble}, n=2, log=lambda s: None)
+    assert len(df) == 4 * 2 * 2 and df[df["model"] == "flat"]["median_std"].max() == 0
+    assert df[df["model"] == "wobble"]["median_std"].min() > 0

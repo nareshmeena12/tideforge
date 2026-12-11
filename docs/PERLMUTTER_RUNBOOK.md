@@ -461,6 +461,24 @@ clusters, the gap list and the plots into `$TF_ROOT/results/gap_loop/`.
 
 ---
 
+**J3. Gap review** (CPU node, 01:00:00 asked; needs J2's `$TF_ROOT/results/gap_loop`)
+```
+python -m tideforge.diagnose.gap_slurm review
+cd $TF_ROOT/logs && sbatch $TF_ROOT/jobs/gap_review.sbatch
+```
+Writes `plots/covered*.png` (clusters 29, 11, 3, 9, 23, 10), `density.md` (distinct nearest-B0 windows, mutual 10-NN density,
+cost with and without thermobench) and `fill_check.md` / `.png` (cluster 14).
+
+**J4. Flat-tail probe** (1 GPU, 00:30:00 asked)
+```
+python -m tideforge.diagnose.gap_slurm probe-flat
+cd $TF_ROOT/logs && sbatch $TF_ROOT/jobs/probe_flat.sbatch
+```
+Writes `$TF_ROOT/results/gap_loop/probe_flat/probe_flat.md` and `.png`.
+- **Paste back:** density.md, fill_check.md, probe_flat.md.
+
+---
+
 ## Dependencies at a glance
 
 ```

@@ -25,6 +25,12 @@ def examples(units: pd.DataFrame, R_cluster: np.ndarray, n: int = 6) -> pd.DataF
     return pd.concat([first, m.drop(first.index)]).head(n)
 
 
+def members(units: pd.DataFrame, R: np.ndarray, cluster: int, n: int = 6):
+    """Arguments of examples() for one cluster, thermobench left out (as in the costs)."""
+    keep = (units["cluster"] == cluster) & ~units["dataset"].str.startswith(GP.EXCLUDE)         & ~units["task"].str.startswith(GP.EXCLUDE)
+    return units[keep], R[np.flatnonzero(keep.to_numpy())], n
+
+
 def unit_forecasts(preds: Path, wanted: set) -> dict:
     """{(task index, row, dim): q (Q, H)} for the wanted units, reading shard by shard."""
     out = {}
@@ -46,7 +52,9 @@ def _z(x):
     return (x - v.mean()) / (v.std() + 1e-12) if len(v) else x
 
 
-def plot(gap_dir: Path, preds: dict[str, Path], caches, top: int = 15, n: int = 6) -> list[Path]:
+def plot(gap_dir: Path, preds: dict[str, Path], caches, top: int = 15, n: int = 6,
+         clusters: list[int] | None = None) -> list[Path]:
+    """clusters: plot these cluster ids (from clusters.csv) as covered*.png instead of the top gaps."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -55,13 +63,18 @@ def plot(gap_dir: Path, preds: dict[str, Path], caches, top: int = 15, n: int = 
     from tideforge.diagnose import features as FE
     gap_dir = Path(gap_dir)
     units = pd.read_parquet(gap_dir / "real_units.parquet")
-    gaps = pd.read_csv(gap_dir / "gaps.csv").head(top)
+    if clusters:
+        gaps = pd.read_csv(gap_dir / "clusters.csv").set_index("cluster").loc[clusters].reset_index()
+        label = "covered"
+    else:
+        gaps = pd.read_csv(gap_dir / "gaps.csv").head(top)
+        label = "gap"
     R, _, _ = CV.rank_space(units, {}, list(FE.GAP_FEATURES))
     real, b0 = GP.load_series(gap_dir / "real_contexts.npz"), GP.load_series(gap_dir / "b0_windows.npz")
     pos = {c.name: i for i, c in enumerate(caches)}
-    picks = {int(g.cluster): examples(units[units["cluster"] == g.cluster],
-                                      R[np.flatnonzero((units["cluster"] == g.cluster).to_numpy())], n)
-             for g in gaps.itertuples()}
+    picks = {int(g.cluster): examples(*members(units, R, int(g.cluster), n)) for g in gaps.itertuples()}
+    rows = pd.concat(picks.values())
+    print(f"nearest B0 windows: {rows['nearest_b0'].nunique()} distinct for {len(rows)} plotted real rows", flush=True)
     wanted = {(pos[r.task], int(r.row), int(r.dim)) for p in picks.values() for r in p.head(2).itertuples()}
     fc = {name: unit_forecasts(p, wanted) for name, p in preds.items()}
     (gap_dir / "plots").mkdir(exist_ok=True)
@@ -92,10 +105,10 @@ def plot(gap_dir: Path, preds: dict[str, Path], caches, top: int = 15, n: int = 
                         ax.fill_between(np.arange(H), v[key][0], v[key][-1], color=col, alpha=0.12)
                 ax.legend(fontsize=7)
                 ax.set_title("forecasts (original scale)", fontsize=8)
-        fig.suptitle(f"gap {rank}: cluster {g.cluster}, share {100 * g.share:.1f}%, density {g.density:.2f}, cost "
+        fig.suptitle(f"{label} {rank}: cluster {g.cluster}, share {100 * g.share:.1f}%, density {g.density:.2f}, cost "
                      f"{g.cost_ref:+.5f}\n{g.description}", fontsize=10)
         fig.tight_layout()
-        f = gap_dir / "plots" / f"gap{rank:02d}_cluster{g.cluster}.png"
+        f = gap_dir / "plots" / f"{label}{rank:02d}_cluster{g.cluster}.png"
         fig.savefig(f, dpi=100)
         plt.close(fig)
         out.append(f)
@@ -107,13 +120,15 @@ def main(argv=None) -> int:
     ap.add_argument("--gap-dir", required=True)
     ap.add_argument("--preds", action="append", required=True, help="name=<preds dir>")
     ap.add_argument("--top", type=int, default=15)
+    ap.add_argument("--clusters", help="comma-separated cluster ids: plot these (covered*.png) instead of the gaps")
     ap.add_argument("--version", default="v1.1.0")
     ap.add_argument("--tier", default="full")
     ap.add_argument("--release-root")
     ap.add_argument("--workers", type=int, default=8)
     a = ap.parse_args(argv)
     _, caches = EX.load_release(a.version, a.tier, a.release_root, a.workers)
-    files = plot(Path(a.gap_dir), {k: Path(v) for k, v in (x.split("=", 1) for x in a.preds)}, caches, a.top)
+    files = plot(Path(a.gap_dir), {k: Path(v) for k, v in (x.split("=", 1) for x in a.preds)}, caches, a.top,
+                 clusters=[int(c) for c in a.clusters.split(",")] if a.clusters else None)
     print(f"{len(files)} plots -> {Path(a.gap_dir) / 'plots'}", flush=True)
     return 0
 

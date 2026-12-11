@@ -1,0 +1,36 @@
+# Gap loop: which generator should cover each gap cluster of runs on tfbench v1.1.0 tuning (tideforge/diagnose/gaps.py,
+# M1 run reviewed by the owner 2026-12-11). Cluster ids are those of that run's clusters.csv.
+# Calibration comes only from data outside every benchmark; nothing is fitted on a tfbench series.
+- clusters: [12, 0]
+  action: new_family
+  family: step_hold
+  status: not built (needs the calibration data of M3)
+  spec:
+    - multi-level piecewise constant
+    - heavy-tailed hold lengths, 10 to 4000 steps
+    - integer quantisation at low counts
+    - monotone-staircase variant
+    - capacity-clip variant
+    - exact zero noise
+  calibrate_on_outside_data: [hold lengths, number of levels, jump sizes]
+  note: >-
+    square_onoff and flat_hold are not substitutes (the nearest-B0 plots of these clusters).
+
+- clusters: [30, 14, 2]
+  action: switch
+  switches: [G6.1, G6.2, G6.3]
+  variant:
+    name: periodic missingness with daily closures
+    of: gaps_periodic
+    params: {periods: [24, 96, 144, 288]}
+    needs_code: >-
+      the same phase for every lane of a group (a station closes for all its series); today each lane draws its own.
+  note: >-
+    G6.3 today draws periods (12, 24, 168): no 15-minute (96), 10-minute (144) or 5-minute (288) day. Cluster 14 has
+    nightly closures (subway). A model trained on true NaN is only measured on tfbench if the scorer passes it NaN with a
+    mask: today it fills every gap with fill_season first (diagnose/fill_check.py).
+
+- clusters: [18]
+  action: none
+  reason: likely tfbench artefact (counts of trading days per week)
+  cleanup: tfbench v1.2
